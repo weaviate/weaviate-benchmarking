@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,30 @@ func TestValidateCanonicalizesClassName(t *testing.T) {
 			cfg := Config{Origin: "localhost:8080", API: "grpc", ClassName: tc.in}
 			require.NoError(t, cfg.validateCommon())
 			assert.Equal(t, tc.want, cfg.ClassName)
+		})
+	}
+}
+
+func TestValidateQueueTimeout(t *testing.T) {
+	tests := []struct {
+		name    string
+		timeout time.Duration
+		wantErr bool
+	}{
+		{"unset", 0, false},
+		{"default", 4 * time.Hour, false},
+		{"long", 10 * time.Hour, false},
+		{"negative", -time.Minute, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{Origin: "localhost:8080", API: "grpc", QueueTimeout: tc.timeout}
+			err := cfg.validateCommon()
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }

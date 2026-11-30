@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"strings"
+	"time"
 
 	"github.com/pkg/errors"
 )
@@ -71,6 +72,7 @@ type Config struct {
 	Offset                   int
 	CleanupIntervalSeconds   int
 	QueryDelaySeconds        int
+	QueueTimeout             time.Duration
 	DynamicThreshold         int
 	Filter                   bool
 	FlatSearchCutoff         int
@@ -126,6 +128,10 @@ func (c *Config) performUpdates() bool {
 func (c *Config) validateCommon() error {
 	if c.Origin == "" {
 		return errors.Errorf("origin must be set")
+	}
+
+	if c.QueueTimeout < 0 {
+		return errors.Errorf("queueTimeout must not be negative, got %s", c.QueueTimeout)
 	}
 
 	// Match the name Weaviate stores (first letter uppercased).

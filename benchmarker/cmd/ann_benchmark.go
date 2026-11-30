@@ -1301,6 +1301,8 @@ func initAnnBenchmark() {
 		"cleanupIntervalSeconds", 300, "HNSW cleanup interval seconds (default 300)")
 	annBenchmarkCommand.PersistentFlags().IntVar(&globalConfig.QueryDelaySeconds,
 		"queryDelaySeconds", 30, "How long to wait before querying (default 30)")
+	annBenchmarkCommand.PersistentFlags().DurationVar(&globalConfig.QueueTimeout,
+		"queueTimeout", 4*time.Hour, "How long to wait after the import for the indexing queue to empty before giving up")
 	annBenchmarkCommand.PersistentFlags().IntVar(&globalConfig.Offset,
 		"offset", 0, "Offset for uuids (useful to load the same dataset multiple times)")
 	annBenchmarkCommand.PersistentFlags().StringVarP(&globalConfig.OutputFile,
