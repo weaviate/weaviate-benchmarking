@@ -36,10 +36,19 @@ jobs:
         working-directory: metrics-exporter
         run: go test ./...
 
-  Push-Docker:
-    name: push-docker
-    runs-on: ubuntu-latest
+  # Each architecture is built on a runner of that architecture and pushed by
+  # digest only; Push-Docker then publishes both under the final tags.
+  Build-Docker:
+    name: build-docker (${{ matrix.arch }})
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags')) || github.event_name == 'workflow_dispatch'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Login to Docker Hub
@@ -47,5 +56,34 @@ jobs:
         with:
           username: ${{secrets.DOCKER_USERNAME}}
           password: ${{secrets.DOCKER_PASSWORD}}
+      - name: Build and push image by digest
+        run: ./ci/push_docker.sh build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+
+  Push-Docker:
+    name: push-docker
+    needs: Build-Docker
+    runs-on: ubuntu-latest
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags')) || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      id-token: write  # Docker Hub OIDC login
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - uses: actions/checkout@v4
+      - name: Login to Docker Hub
+        uses: ./.github/actions/docker-login-oidc
+        with:
+          namespace: semitechnologies
+          connection-id: ${{ secrets.DOCKERHUB_OIDC_PUSH_CONNECTIONID }}
       - name: Push container
         run: ./ci/push_docker.sh
