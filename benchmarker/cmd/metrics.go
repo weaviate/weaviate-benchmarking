@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/rs/zerolog/log"
 )
@@ -58,10 +59,32 @@ func readMemoryMetrics(cfg *Config) (*Memstats, error) {
 	return &memstats, nil
 }
 
+// HFreshPendingMetrics is the background work still pending in the server, summed over
+// all shards: HFresh's split/merge/reassign, posting-edge's heal, and the vectors still
+// waiting in the class's async indexing queues.
 type HFreshPendingMetrics struct {
 	PendingSplitOperations    int `json:"pending_split_operations"`
 	PendingMergeOperations    int `json:"pending_merge_operations"`
 	PendingReassignOperations int `json:"pending_reassign_operations"`
+	PendingHealOperations     int `json:"pending_heal_operations"`
+	PendingQueuedVectors      int `json:"pending_queued_vectors"`
+}
+
+// sampleValue reads a gauge sample, or an untyped one (a page without its # TYPE line).
+func sampleValue(m *dto.Metric) float64 {
+	if g := m.GetGauge(); g != nil {
+		return g.GetValue()
+	}
+	return m.GetUntyped().GetValue()
+}
+
+// done reports whether no background work is left that can still change the index.
+func (m *HFreshPendingMetrics) done() bool {
+	return m.PendingSplitOperations == 0 &&
+		m.PendingMergeOperations == 0 &&
+		m.PendingReassignOperations == 0 &&
+		m.PendingHealOperations == 0 &&
+		m.PendingQueuedVectors == 0
 }
 
 func readHFreshMetrics(cfg *Config) (*HFreshPendingMetrics, error) {
@@ -102,14 +125,29 @@ func readHFreshMetrics(cfg *Config) (*HFreshPendingMetrics, error) {
 				}
 			}
 
-			value := int(m.GetGauge().GetValue())
+			value := int(sampleValue(m))
+			// += sums the shards: one series per shard (and per index).
 			switch op {
 			case "split":
-				hfreshMetrics.PendingSplitOperations = value
+				hfreshMetrics.PendingSplitOperations += value
 			case "merge":
-				hfreshMetrics.PendingMergeOperations = value
+				hfreshMetrics.PendingMergeOperations += value
 			case "reassign":
-				hfreshMetrics.PendingReassignOperations = value
+				hfreshMetrics.PendingReassignOperations += value
+			case "heal":
+				hfreshMetrics.PendingHealOperations += value
+			}
+		}
+	}
+
+	// Vectors still in the class's async indexing queues (absent with ASYNC_INDEXING off).
+	// No index counts them as pending yet.
+	if metric, ok := metrics["queue_size"]; ok {
+		for _, m := range metric.Metric {
+			for _, lbl := range m.GetLabel() {
+				if lbl.GetName() == "class_name" && lbl.GetValue() == cfg.ClassName {
+					hfreshMetrics.PendingQueuedVectors += int(sampleValue(m))
+				}
 			}
 		}
 	}

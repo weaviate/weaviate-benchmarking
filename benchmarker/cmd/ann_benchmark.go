@@ -1025,7 +1025,7 @@ func runQueries(cfg *Config, importTime time.Duration, testData [][]float32, nei
 }
 
 func shouldStopRunQueries(iteration int, cfg *Config) bool {
-	if cfg.IndexType != "hfresh" {
+	if cfg.IndexType != "hfresh" && cfg.IndexType != "postingedge" {
 		return true
 	}
 	if iteration == 0 { // we want to trigger merge operations
@@ -1038,11 +1038,7 @@ func shouldStopRunQueries(iteration int, cfg *Config) bool {
 		return false
 	}
 
-	noPendingOps := metrics.PendingSplitOperations == 0 &&
-		metrics.PendingMergeOperations == 0 &&
-		metrics.PendingReassignOperations == 0
-
-	if noPendingOps {
+	if metrics.done() {
 		log.Info().Int("iteration", iteration).Msg("All HFresh background operations complete")
 		return true
 	}
@@ -1056,12 +1052,8 @@ func shouldStopRunQueries(iteration int, cfg *Config) bool {
 			return false
 		}
 
-		log.Info().Stringer("checkAgainIn", time.Duration(secs)*time.Second).Int("iteration", iteration).Int("pendingSplitOperations", metrics.PendingSplitOperations).Int("pendingMergeOperations", metrics.PendingMergeOperations).Int("pendingReassignOperations", metrics.PendingReassignOperations).Msg("HFresh background operations still running")
-		noPendingOps := metrics.PendingSplitOperations == 0 &&
-			metrics.PendingMergeOperations == 0 &&
-			metrics.PendingReassignOperations == 0
-
-		if noPendingOps {
+		log.Info().Stringer("checkAgainIn", time.Duration(secs)*time.Second).Int("iteration", iteration).Int("pendingSplitOperations", metrics.PendingSplitOperations).Int("pendingMergeOperations", metrics.PendingMergeOperations).Int("pendingReassignOperations", metrics.PendingReassignOperations).Int("pendingHealOperations", metrics.PendingHealOperations).Int("pendingQueuedVectors", metrics.PendingQueuedVectors).Msg("HFresh background operations still running")
+		if metrics.done() {
 			break
 		}
 		time.Sleep(time.Duration(secs) * time.Second)
