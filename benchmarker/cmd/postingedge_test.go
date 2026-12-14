@@ -25,12 +25,14 @@ func TestPostingEdgeIndexConfig(t *testing.T) {
 			cfg: Config{
 				DistanceMetric: "cosine", CacheMode: "none", RescoreLimit: 150,
 				EfConstruction: 80, EfConstructionSet: true, MaxPostingSizeKB: 64, MaxPostingSizeKBSet: true,
+				ConstructionPostings: 8,
 			},
 			want: map[string]interface{}{
-				"distance":         "cosine",
-				"efConstruction":   80,
-				"maxPostingSizeKB": 64,
-				"rq":               map[string]interface{}{"cacheMode": "none", "rescoreLimit": 150},
+				"distance":             "cosine",
+				"efConstruction":       80,
+				"maxPostingSizeKB":     64,
+				"constructionPostings": 8,
+				"rq":                   map[string]interface{}{"cacheMode": "none", "rescoreLimit": 150},
 			},
 		},
 		{
@@ -67,6 +69,10 @@ func TestValidatePostingEdge(t *testing.T) {
 		{name: "bq", change: func(c *Config) { c.BQ = true }, wantErr: "its own 1-bit RQ codes"},
 		{name: "sq", change: func(c *Config) { c.SQ = "auto" }, wantErr: "its own 1-bit RQ codes"},
 		{name: "multi-vectors", change: func(c *Config) { c.MultiVectorDimensions = 128 }, wantErr: "multi-vectors"},
+		{name: "constructionPostings 2", change: func(c *Config) { c.ConstructionPostings = 2 }},
+		{name: "constructionPostings 32", change: func(c *Config) { c.ConstructionPostings = 32 }},
+		{name: "constructionPostings 1", change: func(c *Config) { c.ConstructionPostings = 1 }, wantErr: "constructionPostings must be between 2 and 32"},
+		{name: "constructionPostings 33", change: func(c *Config) { c.ConstructionPostings = 33 }, wantErr: "constructionPostings must be between 2 and 32"},
 		{name: "an unknown cache mode", change: func(c *Config) { c.CacheMode = "scan" }, wantErr: "cacheMode must be routing or none"},
 	}
 	for _, tt := range tests {
