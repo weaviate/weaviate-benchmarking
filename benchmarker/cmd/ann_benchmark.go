@@ -725,7 +725,8 @@ func updateEf(ef int, cfg *Config, client *weaviate.Client) {
 
 // postingEdgeIndexConfig is the vectorIndexConfig of a postingedge class. An
 // option the run did not set is left to Weaviate: efConstruction and
-// maxPostingSizeKB go in only when their flags were given, since the flags'
+// maxPostingSizeKB go in only when their flags were given, constructionPostings
+// only when it is above 0, since the flags'
 // defaults are those of HNSW and HFresh, and rq.rescoreLimit only when it is
 // not -1, which is automatic in the index as well.
 func postingEdgeIndexConfig(cfg *Config) map[string]interface{} {
@@ -744,6 +745,9 @@ func postingEdgeIndexConfig(cfg *Config) map[string]interface{} {
 	}
 	if cfg.MaxPostingSizeKBSet {
 		config["maxPostingSizeKB"] = cfg.MaxPostingSizeKB
+	}
+	if cfg.ConstructionPostings > 0 {
+		config["constructionPostings"] = cfg.ConstructionPostings
 	}
 	return config
 }
@@ -1328,6 +1332,8 @@ func initAnnBenchmark() {
 		"rngFactor", 10.0, "RNG factor for HFresh index (default 10.0)")
 	annBenchmarkCommand.PersistentFlags().StringVar(&globalConfig.CacheMode,
 		"cacheMode", "routing", "rq.cacheMode of a postingedge index: routing (the codes the postings are ranked by stay in memory) or none (no code in memory)")
+	annBenchmarkCommand.PersistentFlags().IntVar(&globalConfig.ConstructionPostings,
+		"constructionPostings", 0, "constructionPostings of a postingedge index: postings a block of the healing crosses at once, 2 to 32 (0 = Weaviate's default)")
 }
 
 func benchmarkANN(cfg Config, queries Queries, neighbors Neighbors, filters []int) Results {

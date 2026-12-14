@@ -85,6 +85,10 @@ type Config struct {
 	Replicas                 int
 	RngFactor                float64
 	CacheMode                string // rq.cacheMode of a postingedge index: routing or none
+	// ConstructionPostings is the constructionPostings of a postingedge
+	// index: how many postings a block of its healing crosses at once. 0
+	// leaves it to Weaviate's default.
+	ConstructionPostings int
 	// EfConstructionSet and MaxPostingSizeKBSet tell whether those flags were
 	// given. The defaults of the flags are HNSW's and HFresh's; a postingedge
 	// class takes Weaviate's own when they were not.
@@ -257,6 +261,9 @@ func (c *Config) validatePostingEdge() error {
 	case "routing", "none":
 	default:
 		return errors.Errorf("cacheMode must be routing or none, got %q", c.CacheMode)
+	}
+	if c.ConstructionPostings != 0 && (c.ConstructionPostings < 2 || c.ConstructionPostings > 32) {
+		return errors.Errorf("constructionPostings must be between 2 and 32 (or 0 for Weaviate's default), got %d", c.ConstructionPostings)
 	}
 	return nil
 }
