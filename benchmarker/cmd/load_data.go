@@ -85,9 +85,9 @@ func getCompressionType(cfg *Config) CompressionType {
 	return CompressionTypeUncompressed
 }
 
-// Load into Weaviate a dataset in the format of ann-benchmarks.com
-// returns total time duration for load
-func loadANNBenchmarksData(ds Dataset, cfg *Config, client *weaviate.Client, maxRows uint) time.Duration {
+// Load into Weaviate a dataset in the format of ann-benchmarks.com.
+// Returns how long each indexing phase took (see IndexingTimes).
+func loadANNBenchmarksData(ds Dataset, cfg *Config, client *weaviate.Client, maxRows uint) IndexingTimes {
 	addTenantIfNeeded(cfg, client)
 	startTime := time.Now()
 	compressionType := getCompressionType(cfg)
@@ -102,24 +102,30 @@ func loadANNBenchmarksData(ds Dataset, cfg *Config, client *weaviate.Client, max
 	case CompressionTypeUncompressed:
 		loadTrainData(ds, cfg, 0, maxRows, 0)
 	}
-	endTime := time.Now()
-	log.Info().Stringer("duration", endTime.Sub(startTime)).Msg("Total load time")
+	loadEnd := time.Now()
+	times := IndexingTimes{Load: loadEnd.Sub(startTime)}
+	log.Info().Stringer("duration", times.Load).Msg("Total load time")
 	if !cfg.SkipAsyncReady {
-		endTime = waitReady(cfg, client, startTime, cfg.QueueTimeout)
+		times.QueueReady = waitReady(cfg, client, startTime, cfg.QueueTimeout).Sub(loadEnd)
 	}
-	return endTime.Sub(startTime)
+	if waitsForBackground(cfg) {
+		times.Background = waitBackgroundDone(cfg, cfg.QueueTimeout)
+	}
+	times.log("Indexing phases")
+	return times
 }
 
 // Load a dataset multiple time with different tenants
-func loadANNBenchmarksDataMultiTenant(ds Dataset, cfg *Config, client *weaviate.Client) time.Duration {
+func loadANNBenchmarksDataMultiTenant(ds Dataset, cfg *Config, client *weaviate.Client) IndexingTimes {
 	startTime := time.Now()
+	var times IndexingTimes
 
 	for i := 0; i < cfg.NumTenants; i++ {
 		cfg.Tenant = fmt.Sprintf("%d", i)
-		loadANNBenchmarksData(ds, cfg, client, 0)
+		times = times.add(loadANNBenchmarksData(ds, cfg, client, 0))
 	}
 
 	endTime := time.Now()
 	log.Info().Stringer("duration", endTime.Sub(startTime)).Msg("Multi-tenant load time")
-	return endTime.Sub(startTime)
+	return times
 }

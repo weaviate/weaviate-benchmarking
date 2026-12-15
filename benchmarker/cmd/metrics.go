@@ -63,11 +63,16 @@ func readMemoryMetrics(cfg *Config) (*Memstats, error) {
 // all shards: HFresh's split/merge/reassign, posting-edge's heal, and the vectors still
 // waiting in the class's async indexing queues.
 type HFreshPendingMetrics struct {
+	PendingAnalyzeOperations  int `json:"pending_analyze_operations"`
 	PendingSplitOperations    int `json:"pending_split_operations"`
 	PendingMergeOperations    int `json:"pending_merge_operations"`
 	PendingReassignOperations int `json:"pending_reassign_operations"`
 	PendingHealOperations     int `json:"pending_heal_operations"`
 	PendingQueuedVectors      int `json:"pending_queued_vectors"`
+	// HealSeriesSeen is whether the page had any heal series for the class. A
+	// posting-edge build that does not heal by blocks sets none, and then a heal
+	// count of 0 says nothing about the healing.
+	HealSeriesSeen bool `json:"heal_series_seen"`
 }
 
 // sampleValue reads a gauge sample, or an untyped one (a page without its # TYPE line).
@@ -80,7 +85,8 @@ func sampleValue(m *dto.Metric) float64 {
 
 // done reports whether no background work is left that can still change the index.
 func (m *HFreshPendingMetrics) done() bool {
-	return m.PendingSplitOperations == 0 &&
+	return m.PendingAnalyzeOperations == 0 &&
+		m.PendingSplitOperations == 0 &&
 		m.PendingMergeOperations == 0 &&
 		m.PendingReassignOperations == 0 &&
 		m.PendingHealOperations == 0 &&
@@ -115,19 +121,27 @@ func readHFreshMetrics(cfg *Config) (*HFreshPendingMetrics, error) {
 
 	if metric, ok := metrics["vector_index_pending_background_operations"]; ok {
 		for _, m := range metric.Metric {
-			var (
-				op string
-			)
+			var op, class string
 			for _, lbl := range m.GetLabel() {
 				switch lbl.GetName() {
 				case "operation":
 					op = lbl.GetValue()
+				case "class_name":
+					class = lbl.GetValue()
 				}
+			}
+			// Other classes' series are not this benchmark's work. With
+			// PROMETHEUS_MONITORING_GROUP the labels are "n/a" and every
+			// series counts.
+			if class != "" && class != "n/a" && class != cfg.ClassName {
+				continue
 			}
 
 			value := int(sampleValue(m))
 			// += sums the shards: one series per shard (and per index).
 			switch op {
+			case "analyze":
+				hfreshMetrics.PendingAnalyzeOperations += value
 			case "split":
 				hfreshMetrics.PendingSplitOperations += value
 			case "merge":
@@ -136,6 +150,7 @@ func readHFreshMetrics(cfg *Config) (*HFreshPendingMetrics, error) {
 				hfreshMetrics.PendingReassignOperations += value
 			case "heal":
 				hfreshMetrics.PendingHealOperations += value
+				hfreshMetrics.HealSeriesSeen = true
 			}
 		}
 	}

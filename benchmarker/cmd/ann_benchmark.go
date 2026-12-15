@@ -68,15 +68,22 @@ type ResultsJSONBenchmark struct {
 	Parallelization  int     `json:"parallelization"`
 	Limit            int     `json:"limit"`
 	ImportTime       float64 `json:"importTime"`
-	RunID            string  `json:"run_id"`
-	IterationRunID   string  `json:"iteration"`
-	Dataset          string  `json:"dataset_file"`
-	Recall           float64 `json:"recall"`
-	NDCG             float64 `json:"ndcg"`
-	HeapAllocBytes   float64 `json:"heap_alloc_bytes"`
-	HeapInuseBytes   float64 `json:"heap_inuse_bytes"`
-	HeapSysBytes     float64 `json:"heap_sys_bytes"`
-	Timestamp        string  `json:"timestamp"`
+	// The indexing phases (IndexingTimes), in seconds. importTime is
+	// loadTime + queueReadyTime.
+	LoadTime                   float64 `json:"loadTime"`
+	QueueReadyTime             float64 `json:"queueReadyTime"`
+	BackgroundTime             float64 `json:"backgroundTime"`
+	TotalIndexingTime          float64 `json:"totalIndexingTime"`
+	BackgroundAfterQueriesTime float64 `json:"backgroundAfterQueriesTime"`
+	RunID                      string  `json:"run_id"`
+	IterationRunID             string  `json:"iteration"`
+	Dataset                    string  `json:"dataset_file"`
+	Recall                     float64 `json:"recall"`
+	NDCG                       float64 `json:"ndcg"`
+	HeapAllocBytes             float64 `json:"heap_alloc_bytes"`
+	HeapInuseBytes             float64 `json:"heap_inuse_bytes"`
+	HeapSysBytes               float64 `json:"heap_sys_bytes"`
+	Timestamp                  string  `json:"timestamp"`
 }
 
 // Convert an int to a uuid formatted string
@@ -901,7 +908,7 @@ func parseEfValues(s string) ([]int, error) {
 	return nums, nil
 }
 
-func runQueries(cfg *Config, importTime time.Duration, testData [][]float32, neighbors [][]int, filters []int) {
+func runQueries(cfg *Config, times IndexingTimes, testData [][]float32, neighbors [][]int, filters []int) {
 	runID := strconv.FormatInt(time.Now().Unix(), 10)
 
 	efCandidates, err := parseEfValues(cfg.EfArray)
@@ -924,7 +931,8 @@ func runQueries(cfg *Config, importTime time.Duration, testData [][]float32, nei
 
 	iteration := 0
 	for {
-		shouldStop := shouldStopRunQueries(iteration, cfg)
+		shouldStop, waited := shouldStopRunQueries(iteration, cfg)
+		times.BackgroundAfterQueries += waited
 		if cfg.WaitForBackground && shouldStop {
 			// todo
 			break
@@ -959,25 +967,30 @@ func runQueries(cfg *Config, importTime time.Duration, testData [][]float32, nei
 			var resultMap map[string]interface{}
 
 			benchResult := ResultsJSONBenchmark{
-				Api:              cfg.API,
-				EfConstruction:   cfg.EfConstruction,
-				MaxConnections:   cfg.MaxConnections,
-				Mean:             result.Mean.Seconds(),
-				P99Latency:       result.Percentiles[len(result.Percentiles)-1].Seconds(),
-				QueriesPerSecond: result.QueriesPerSecond,
-				Shards:           cfg.Shards,
-				Parallelization:  cfg.Parallel,
-				Limit:            cfg.Limit,
-				ImportTime:       importTime.Seconds(),
-				RunID:            runID,
-				IterationRunID:   iterationRunID,
-				Dataset:          dataset,
-				NDCG:             result.NDCG,
-				Recall:           result.Recall,
-				HeapAllocBytes:   memstats.HeapAllocBytes,
-				HeapInuseBytes:   memstats.HeapInuseBytes,
-				HeapSysBytes:     memstats.HeapSysBytes,
-				Timestamp:        time.Now().Format(time.RFC3339),
+				Api:                        cfg.API,
+				EfConstruction:             cfg.EfConstruction,
+				MaxConnections:             cfg.MaxConnections,
+				Mean:                       result.Mean.Seconds(),
+				P99Latency:                 result.Percentiles[len(result.Percentiles)-1].Seconds(),
+				QueriesPerSecond:           result.QueriesPerSecond,
+				Shards:                     cfg.Shards,
+				Parallelization:            cfg.Parallel,
+				Limit:                      cfg.Limit,
+				ImportTime:                 times.Import().Seconds(),
+				LoadTime:                   times.Load.Seconds(),
+				QueueReadyTime:             times.QueueReady.Seconds(),
+				BackgroundTime:             times.Background.Seconds(),
+				TotalIndexingTime:          times.Total().Seconds(),
+				BackgroundAfterQueriesTime: times.BackgroundAfterQueries.Seconds(),
+				RunID:                      runID,
+				IterationRunID:             iterationRunID,
+				Dataset:                    dataset,
+				NDCG:                       result.NDCG,
+				Recall:                     result.Recall,
+				HeapAllocBytes:             memstats.HeapAllocBytes,
+				HeapInuseBytes:             memstats.HeapInuseBytes,
+				HeapSysBytes:               memstats.HeapSysBytes,
+				Timestamp:                  time.Now().Format(time.RFC3339),
 			}
 			switch cfg.IndexType {
 			case "flat":
@@ -1028,23 +1041,26 @@ func runQueries(cfg *Config, importTime time.Duration, testData [][]float32, nei
 	}
 }
 
-func shouldStopRunQueries(iteration int, cfg *Config) bool {
+// shouldStopRunQueries reports whether the query sweeps can stop, and how long
+// it waited for background work the last sweep started.
+func shouldStopRunQueries(iteration int, cfg *Config) (bool, time.Duration) {
 	if cfg.IndexType != "hfresh" && cfg.IndexType != "postingedge" {
-		return true
+		return true, 0
 	}
 	if iteration == 0 { // we want to trigger merge operations
-		return false
+		return false, 0
 	}
+	start := time.Now()
 
 	metrics, err := readHFreshMetrics(cfg)
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to read HFresh pending operations metrics")
-		return false
+		return false, 0
 	}
 
 	if metrics.done() {
 		log.Info().Int("iteration", iteration).Msg("All HFresh background operations complete")
-		return true
+		return true, 0
 	}
 
 	secs := 30
@@ -1053,7 +1069,7 @@ func shouldStopRunQueries(iteration int, cfg *Config) bool {
 		metrics, err := readHFreshMetrics(cfg)
 		if err != nil {
 			log.Warn().Err(err).Msg("Failed to read HFresh pending operations metrics")
-			return false
+			return false, time.Since(start)
 		}
 
 		log.Info().Stringer("checkAgainIn", time.Duration(secs)*time.Second).Int("iteration", iteration).Int("pendingSplitOperations", metrics.PendingSplitOperations).Int("pendingMergeOperations", metrics.PendingMergeOperations).Int("pendingReassignOperations", metrics.PendingReassignOperations).Int("pendingHealOperations", metrics.PendingHealOperations).Int("pendingQueuedVectors", metrics.PendingQueuedVectors).Msg("HFresh background operations still running")
@@ -1063,7 +1079,7 @@ func shouldStopRunQueries(iteration int, cfg *Config) bool {
 		time.Sleep(time.Duration(secs) * time.Second)
 	}
 
-	return false
+	return false, time.Since(start)
 }
 
 var annBenchmarkCommand = &cobra.Command{
@@ -1105,7 +1121,7 @@ var annBenchmarkCommand = &cobra.Command{
 
 		client := createClient(&cfg)
 
-		importTime := 0 * time.Second
+		var times IndexingTimes
 
 		if !cfg.QueryOnly {
 
@@ -1116,9 +1132,9 @@ var annBenchmarkCommand = &cobra.Command{
 			log.Info().Str("index", cfg.IndexType).Int("efC", cfg.EfConstruction).Int("m", cfg.MaxConnections).Int("shards", cfg.Shards).Str("distance", cfg.DistanceMetric).Str("dataset", cfg.BenchmarkFile).Msg("Starting import")
 
 			if cfg.NumTenants > 0 {
-				importTime = loadANNBenchmarksDataMultiTenant(dataset, &cfg, client)
+				times = loadANNBenchmarksDataMultiTenant(dataset, &cfg, client)
 			} else {
-				importTime = loadANNBenchmarksData(dataset, &cfg, client, uint(cfg.TrainRows))
+				times = loadANNBenchmarksData(dataset, &cfg, client, uint(cfg.TrainRows))
 			}
 
 			sleepDuration := time.Duration(cfg.QueryDelaySeconds) * time.Second
@@ -1147,7 +1163,7 @@ var annBenchmarkCommand = &cobra.Command{
 			testFilters = dataset.TestFilters()
 		}
 
-		runQueries(&cfg, importTime, testData, neighbors, testFilters)
+		runQueries(&cfg, times, testData, neighbors, testFilters)
 
 		if cfg.performUpdates() {
 
@@ -1180,7 +1196,7 @@ var annBenchmarkCommand = &cobra.Command{
 					waitReady(&cfg, client, startTime, 30*time.Minute)
 				}
 
-				runQueries(&cfg, importTime, testData, neighbors, testFilters)
+				runQueries(&cfg, times, testData, neighbors, testFilters)
 
 			}
 
@@ -1214,7 +1230,9 @@ func initAnnBenchmark() {
 	annBenchmarkCommand.PersistentFlags().BoolVar(&globalConfig.Cache,
 		"cache", false, "Set cache")
 	annBenchmarkCommand.PersistentFlags().BoolVar(&globalConfig.WaitForBackground,
-		"waitForBackground", false, "Repeat query runs until background condition is satisfied")
+		"waitForBackground", false, "hfresh and postingedge: after the queue is ready, wait until no background operation is pending "+
+			"(vector_index_pending_background_operations: analyze/split/merge/reassign, heal) and report it as backgroundTime; "+
+			"then repeat the query sweeps until the sweeps start no more background work")
 	annBenchmarkCommand.PersistentFlags().IntVar(&globalConfig.RescoreLimit,
 		"rescoreLimit", -1, "Rescore limit. If not set, it will be set by Weaviate automatically when rescoring is enabled")
 	annBenchmarkCommand.PersistentFlags().StringVar(&globalConfig.PQ,
